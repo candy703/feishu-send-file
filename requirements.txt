@@ -1,0 +1,3 @@
+requests>=2.32.4,<3
+python-dotenv>=1.1,<2
+lark-oapi>=1.4,<2

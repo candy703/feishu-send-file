@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.pyc
+/logs/*
+.agent/
+.agents/
+feishu-send-file-portable.zip
