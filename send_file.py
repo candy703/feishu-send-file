@@ -344,6 +344,19 @@ class FeishuClient:
         message_id = data.get("message_id") if isinstance(data, dict) else None
         return message_id.strip() if isinstance(message_id, str) and message_id.strip() else None
 
+    def add_reaction(self, message_id: str, emoji_type: str = "OK") -> None:
+        cleaned_id = message_id.strip()
+        if not cleaned_id or "/" in cleaned_id or "\\" in cleaned_id or ".." in cleaned_id:
+            raise FeishuError("消息 ID 无效，无法添加表情回应")
+        cleaned_emoji = emoji_type.strip()
+        if not cleaned_emoji:
+            raise FeishuError("表情类型不能为空")
+        self._im_post(
+            "添加消息表情回应",
+            f"messages/{cleaned_id}/reactions",
+            json={"reaction_type": {"emoji_type": cleaned_emoji}},
+        )
+
 
 def read_upload_file(path: Path) -> bytes:
     try:

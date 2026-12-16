@@ -32,6 +32,7 @@ from send_file import (
 
 
 DEFAULT_TIMEOUT_SECONDS = 3600
+DEFAULT_ACK_EMOJI = "OK"
 BROKER_START_TIMEOUT_SECONDS = 25.0
 BROKER_IDLE_GRACE_SECONDS = 3.0
 BROKER_INITIAL_GRACE_SECONDS = 30.0
@@ -668,6 +669,31 @@ def connect_or_spawn_broker(profile: str | None, profile_tag: str) -> _LineSocke
         raise FeishuError("建立飞书长连接超时，请检查网络连接及 logs/wait_reply.log")
 
 
+def _ack_reply_message(
+    client: FeishuClient,
+    profile_tag: str,
+    reply_message_id: str,
+    ack_emoji: str | None,
+) -> None:
+    if not ack_emoji or not reply_message_id:
+        return
+    try:
+        client.add_reaction(reply_message_id, ack_emoji)
+    except FeishuError as exc:
+        handler = None
+        log = logging.Logger("feishu_wait_ack")
+        try:
+            handler = open_reply_log()
+            log.addHandler(handler)
+            log.warning("[%s] ack reaction (%s) failed: %s", profile_tag, ack_emoji, exc)
+        except OSError:
+            pass
+        finally:
+            if handler is not None:
+                log.removeHandler(handler)
+                handler.close()
+
+
 def wait_for_reply(
     *,
     profile: str | None,
@@ -675,68 +701,71 @@ def wait_for_reply(
     prompt_text: str | None,
     reply_to: str | None,
     timeout_seconds: int,
+    ack_emoji: str | None = DEFAULT_ACK_EMOJI,
 ) -> int:
     filename = env_filename(profile)
     config = Config.load(profile)
 
     conn = connect_or_spawn_broker(profile, profile_tag)
     try:
-        since_ms = int(time.time() * 1000)
-        prompt_message_id = reply_to
+        with requests.Session() as session:
+            client = FeishuClient(config, session)
+            since_ms = int(time.time() * 1000)
+            prompt_message_id = reply_to
 
-        if prompt_text is not None:
-            with requests.Session() as session:
-                client = FeishuClient(config, session)
+            if prompt_text is not None:
                 prompt_message_id = client.send_message("text", {"text": prompt_text})
 
-        conn.send_json(
-            {
-                "type": "register",
-                "prompt_message_id": prompt_message_id,
-                "since_ms": since_ms,
-            },
-            timeout=10.0,
-        )
-        try:
-            ack_raw = conn.readline(timeout=10.0)
-        except TimeoutError:
-            raise FeishuError("本地长连接注册等待超时") from None
-        if not ack_raw:
-            raise FeishuError("本地长连接中继异常断开")
-        ack = json.loads(ack_raw)
-        if not isinstance(ack, dict) or ack.get("type") != "registered":
-            raise FeishuError("本地长连接注册等待失败")
-
-        if prompt_text is not None:
-            print(
-                f"已发送飞书消息（{filename}），长连接已就绪，正在等待手机回复（超时 {timeout_seconds} 秒）...",
-                flush=True,
+            conn.send_json(
+                {
+                    "type": "register",
+                    "prompt_message_id": prompt_message_id,
+                    "since_ms": since_ms,
+                },
+                timeout=10.0,
             )
-        else:
-            print(
-                f"飞书长连接已就绪（{filename}），正在等待手机回复（超时 {timeout_seconds} 秒）...",
-                flush=True,
-            )
-
-        deadline = time.monotonic() + timeout_seconds
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                print(f"等待飞书回复超时（{timeout_seconds} 秒内未收到回复）", file=sys.stderr, flush=True)
-                return TIMEOUT_EXIT_CODE
             try:
-                line = conn.readline(timeout=remaining)
+                ack_raw = conn.readline(timeout=10.0)
             except TimeoutError:
-                print(f"等待飞书回复超时（{timeout_seconds} 秒内未收到回复）", file=sys.stderr, flush=True)
-                return TIMEOUT_EXIT_CODE
-            if not line:
-                raise FeishuError("飞书长连接中继已断开，等待中止")
-            msg = json.loads(line)
-            if isinstance(msg, dict) and msg.get("type") == "reply":
-                reply_text = str(msg.get("text", "")).strip()
-                print("收到飞书回复：", flush=True)
-                print(reply_text, flush=True)
-                return 0
+                raise FeishuError("本地长连接注册等待超时") from None
+            if not ack_raw:
+                raise FeishuError("本地长连接中继异常断开")
+            ack = json.loads(ack_raw)
+            if not isinstance(ack, dict) or ack.get("type") != "registered":
+                raise FeishuError("本地长连接注册等待失败")
+
+            if prompt_text is not None:
+                print(
+                    f"已发送飞书消息（{filename}），长连接已就绪，正在等待手机回复（超时 {timeout_seconds} 秒）...",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"飞书长连接已就绪（{filename}），正在等待手机回复（超时 {timeout_seconds} 秒）...",
+                    flush=True,
+                )
+
+            deadline = time.monotonic() + timeout_seconds
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    print(f"等待飞书回复超时（{timeout_seconds} 秒内未收到回复）", file=sys.stderr, flush=True)
+                    return TIMEOUT_EXIT_CODE
+                try:
+                    line = conn.readline(timeout=remaining)
+                except TimeoutError:
+                    print(f"等待飞书回复超时（{timeout_seconds} 秒内未收到回复）", file=sys.stderr, flush=True)
+                    return TIMEOUT_EXIT_CODE
+                if not line:
+                    raise FeishuError("飞书长连接中继已断开，等待中止")
+                msg = json.loads(line)
+                if isinstance(msg, dict) and msg.get("type") == "reply":
+                    reply_message_id = str(msg.get("message_id", "")).strip()
+                    _ack_reply_message(client, profile_tag, reply_message_id, ack_emoji)
+                    reply_text = str(msg.get("text", "")).strip()
+                    print("收到飞书回复：", flush=True)
+                    print(reply_text, flush=True)
+                    return 0
     finally:
         conn.close()
 
@@ -788,6 +817,12 @@ def parse_args() -> argparse.Namespace:
         default=DEFAULT_TIMEOUT_SECONDS,
         help=f"等待回复的最长秒数（默认 {DEFAULT_TIMEOUT_SECONDS} 秒）",
     )
+    ask.add_argument(
+        "--ack-emoji",
+        default=DEFAULT_ACK_EMOJI,
+        help=f"收到回复后自动贴上的飞书表情代码（默认 {DEFAULT_ACK_EMOJI}）",
+    )
+    ask.add_argument("--no-ack", action="store_true", help="收到回复后不贴已读表情回应")
 
     wait = commands.add_parser("wait", parents=[sub_profile_parent], help="不发新消息，直接通过长连接等待下一条回复")
     wait.add_argument("--reply-to", default=None, help="仅匹配引用该 message_id 的回复（单会话时可省略）")
@@ -797,6 +832,12 @@ def parse_args() -> argparse.Namespace:
         default=DEFAULT_TIMEOUT_SECONDS,
         help=f"等待回复的最长秒数（默认 {DEFAULT_TIMEOUT_SECONDS} 秒）",
     )
+    wait.add_argument(
+        "--ack-emoji",
+        default=DEFAULT_ACK_EMOJI,
+        help=f"收到回复后自动贴上的飞书表情代码（默认 {DEFAULT_ACK_EMOJI}）",
+    )
+    wait.add_argument("--no-ack", action="store_true", help="收到回复后不贴已读表情回应")
 
     broker = commands.add_parser("_broker", parents=[sub_profile_parent], help=argparse.SUPPRESS)
     broker.add_argument("--profile-tag", required=True)
@@ -821,6 +862,7 @@ def main() -> int:
 
         if args.command == "_broker":
             return run_broker(effective_profile, args.profile_tag, args.state_file)
+        ack_emoji = None if args.no_ack else (args.ack_emoji.strip() or None)
         if args.command == "ask":
             return wait_for_reply(
                 profile=effective_profile,
@@ -828,6 +870,7 @@ def main() -> int:
                 prompt_text=args.message,
                 reply_to=None,
                 timeout_seconds=args.timeout,
+                ack_emoji=ack_emoji,
             )
         return wait_for_reply(
             profile=effective_profile,
@@ -835,6 +878,7 @@ def main() -> int:
             prompt_text=None,
             reply_to=args.reply_to,
             timeout_seconds=args.timeout,
+            ack_emoji=ack_emoji,
         )
     except KeyboardInterrupt:
         print("已取消等待。", file=sys.stderr, flush=True)
