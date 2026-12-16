@@ -63,5 +63,5 @@ $py = Join-Path $dir '.venv\Scripts\python.exe'
 ## 安全与可靠性约定
 
 - 项目目录下的 `.env` 及全部 `.env.*`（含符号链接/硬链接指向）均被禁止作为附件上传，且任何命令、日志均不打印密钥与 Token。
-- `wait_reply.py` 仅接收本人 `p2p` 单聊消息（严格校验 `sender_id.open_id == FEISHU_OPEN_ID`），自动去重，并在收到回复时自动给该条消息贴上 `SALUTE`（🫡）表情作为已读回执（可用 `--ack-emoji` 自定义或 `--no-ack` 关闭，不刷屏、0 模型消耗）；多会话同时等待时支持手机长按「引用回复」按 `parent_id` 精确路由；无等待者后自动关闭长连接并退出。
+- `wait_reply.py` 仅接收本人 `p2p` 单聊消息（严格校验 `sender_id.open_id == FEISHU_OPEN_ID`），自动去重，并在收到回复时自动给该条消息贴上 `SaluteFace`（[致敬]）表情作为已读回执（可用 `--ack-emoji` 自定义或 `--no-ack` 关闭，不刷屏、0 模型消耗）；多会话同时等待时支持手机长按「引用回复」按 `parent_id` 精确路由；无等待者后自动关闭长连接并退出。
 - 退出码：`0` 成功，`1` 配置/运行/发送失败，`2` 参数错误，`124` 等待回复超时。日志写入 `logs/send_file.log` 与 `logs/wait_reply.log`。
