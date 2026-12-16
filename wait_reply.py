@@ -618,8 +618,14 @@ def connect_or_spawn_broker(profile: str | None, profile_tag: str) -> _LineSocke
             with contextlib.suppress(OSError):
                 state_path.unlink(missing_ok=True)
 
+        broker_python = sys.executable
+        if sys.platform == "win32":
+            candidate_pythonw = Path(sys.executable).with_name("pythonw.exe")
+            if candidate_pythonw.is_file():
+                broker_python = str(candidate_pythonw)
+
         cmd = [
-            sys.executable,
+            broker_python,
             str(Path(__file__).resolve()),
             "_broker",
             "--profile-tag",
@@ -639,9 +645,13 @@ def connect_or_spawn_broker(profile: str | None, profile_tag: str) -> _LineSocke
             "stderr": subprocess.DEVNULL,
         }
         if sys.platform == "win32":
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 0  # SW_HIDE
+            popen_kwargs["startupinfo"] = startupinfo
+            # Do NOT combine DETACHED_PROCESS with CREATE_NO_WINDOW (mutually exclusive in Win32).
             base_flags = (
                 getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                | getattr(subprocess, "DETACHED_PROCESS", 0)
                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             )
             breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
